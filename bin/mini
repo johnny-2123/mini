@@ -193,7 +193,7 @@ EOF
   echo running > "$task/state"
   cd "$workdir"
   # Neither agent stops for approval: Claude in auto mode, Codex in yolo mode.
-  local args=()
+  local args=() code=0
   case "$AGENT" in
     claude)
       if [[ -n "$MODEL" ]]; then args+=(--model "$MODEL"); fi
@@ -201,14 +201,30 @@ EOF
       # --no-chrome: an unattended task must not drive the mini's browser,
       # and asking about it stalls the task at startup.
       claude "${args[@]}" --permission-mode auto --no-chrome --name "mini: $TITLE" \
-        --remote-control="mini: $TITLE" "$prompt" || true ;;
+        --remote-control="mini: $TITLE" "$prompt" || code=$? ;;
     codex)
       if [[ -n "$MODEL" ]]; then args+=(-m "$MODEL"); fi
       if [[ -n "$EFFORT" ]]; then args+=(-c "model_reasoning_effort=\"$EFFORT\""); fi
       codex "${args[@]}" --dangerously-bypass-approvals-and-sandbox \
-        -c "projects.\"$workdir\".trust_level=\"trusted\"" "$prompt" || true ;;
+        -c "projects.\"$workdir\".trust_level=\"trusted\"" "$prompt" || code=$? ;;
   esac
   echo exited > "$task/state"
+  log_exit "$task" "$code"
+}
+
+# The screen session closes when the agent ends, taking whatever it printed
+# with it. Keep that, and the exit code, so `mini log` can say why a task
+# exited without a summary.
+log_exit() {
+  local task="$1" code="$2"
+  echo "▸ $AGENT exited with code $code" >> "$task/prep.log"
+  [[ -n "${STY:-}" ]] || return 0
+  screen -S "$STY" -X hardcopy -h "$task/screen.txt" 2>/dev/null || return 0
+  sleep 1  # hardcopy is written asynchronously
+  if [[ ! -f "$task/result.md" && -f "$task/screen.txt" ]]; then
+    echo "▸ no summary; last screen output (full copy in screen.txt):" >> "$task/prep.log"
+    grep -v '^[[:space:]]*$' "$task/screen.txt" | tail -n 40 >> "$task/prep.log"
+  fi
 }
 
 # One row per task, newest first: state, start time, title, agent, model,

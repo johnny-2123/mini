@@ -104,9 +104,11 @@ keychain is never needed, and `gh auth setup-git` is the git credential helper.
   that session was launched, not gh or git.
 - **A network error from `gh auth status`** is not proof the token is bad; test
   DNS and HTTPS first.
-- **A task that exits seconds after starting with no result**: read the error
-  in `~/.codex/sessions/<date>/rollout-*.jsonl`. One exited because the model
-  was passed as `astra` instead of `gpt-6-astra`.
+- **A task that exits with no result**: `mini log <id>` ends with the agent's
+  exit code and its last screen output (the whole screen is in the task's
+  `screen.txt`). For Codex, also read the error in
+  `~/.codex/sessions/<date>/rollout-*.jsonl`. One exited because the model was
+  passed as `astra` instead of `gpt-6-astra`.
 - **A task that is queued but never starts**: on the mini,
   `launchctl print gui/$(id -u)/dev.mini.dispatch` and `~/.mini/dispatch.log`.
 - **Every task lands in `~/.mini/worktrees/<id>`** even when the main checkout
