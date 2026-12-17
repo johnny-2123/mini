@@ -15,8 +15,9 @@ mini add-repo ~/Developer/some-repo        # put another repo on the mini, env f
 ```
 
 In Claude Code or Codex, just ask ("send this to the mini"). The skills in
-`skills/` call this tool: `send-to-mini`, `mini-add-repo`, and
-`mini-new-machine` for replacing either computer. `mini setup` (or `mini
+`skills/` call this tool: `send-to-mini`, `mini-review-on-push` (review and
+merge the PR a build will open), `mini-add-repo`, and `mini-new-machine` for
+replacing either computer. `mini setup` (or `mini
 link`) links them into `~/.claude/skills` and `~/.codex/skills`.
 
 ## How it works

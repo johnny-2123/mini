@@ -754,7 +754,17 @@ save_config() {
     git -C "$MINI_DIR" push -q || echo "  (couldn't push $1 — commit it in $MINI_DIR)"
 }
 
-link() { mkdir -p "$(dirname "$2")"; ln -sfn "$1" "$2"; }
+# A real folder where the link goes (a skill copied in by hand or by
+# sync-config before it moved into this repo) goes to the Trash first: ln
+# would put the link inside it and leave the old copy in use.
+link() {
+  mkdir -p "$(dirname "$2")"
+  if [[ -d "$2" && ! -L "$2" ]]; then
+    mv "$2" "$HOME/.Trash/$(basename "$2")-old-$(date +%Y%m%d%H%M%S)"
+    echo "  moved the old copy of $2 to the Trash"
+  fi
+  ln -sfn "$1" "$2"
+}
 link_skills() {
   local s
   for s in "$MINI_DIR"/skills/*/; do
