@@ -151,6 +151,7 @@ cmd__dispatch() {
 
 # screen -ls exits 1 whenever sessions exist.
 running_ids() { { screen -ls 2>/dev/null || true; } | sed -nE 's/^[[:space:]]*[0-9]+\.mini-([^[:space:]]+).*/\1/p'; }
+has_session() { [[ " $(running_ids | tr '\n' ' ') " == *" $1 "* ]]; }
 
 # What a running task's agent is doing: ~/.mini/tasks/<id>/activity holds
 # "<working|idle|needs-you> <epoch it started> [screen]". Claude tasks report
@@ -343,6 +344,37 @@ cmd_attach() { local id="${1:-$(latest_id)}"; echo "(detach with Ctrl-A then D)"
 cmd_log() { local id="${1:-$(latest_id)}"; on_mini "cat \$HOME/.mini/tasks/$(q "$id")/prep.log"; }
 cmd_result() { local id="${1:-$(latest_id)}"; on_mini "cat \$HOME/.mini/tasks/$(q "$id")/result.md 2>/dev/null || echo 'no summary yet — mini attach $id'"; }
 cmd_stop() { [[ -n "${1:-}" ]] || die "mini stop <id>"; on_mini "screen -S mini-$(q "$1") -X quit"; say "stopped $1"; }
+
+# The last LINES non-blank lines of a task's screen, without attaching.
+cmd_peek() {
+  if [[ "${1:-}" =~ ^[0-9]+$ ]]; then set -- "" "$1"; fi  # mini peek 80
+  local id="${1:-}" lines="${2:-40}" shot
+  if ! is_host; then mini_there peek "$id" "$lines"; return; fi
+  id="${id:-$(latest_id)}"
+  has_session "$id" || die "task $id isn't running — mini result $id"
+  shot="$(mktemp)"
+  screen -S "mini-$id" -p 0 -X hardcopy -h "$shot"
+  sleep 1  # hardcopy is written asynchronously
+  { grep -av '^[[:space:]]*$' "$shot" || true; } | tail -n "$lines"
+  rm -f "$shot"
+}
+
+# Type a message into a task's agent and press Enter, as a new turn. The Enter
+# goes separately, so the agent doesn't take it as part of a paste.
+cmd_tell() {
+  [[ $# -ge 2 && -n "$1" ]] || die 'mini tell <id> "message"'
+  if ! is_host; then mini_there tell "$@"; return; fi
+  local id="$1" text i LC_ALL=C; shift; text="$*"  # C: lengths in bytes
+  has_session "$id" || die "task $id isn't running"
+  # -X stuff types the text as given (\ and ^ are not escapes here), but drops
+  # a command over about 1000 bytes without an error, so send it in pieces.
+  for (( i = 0; i < ${#text}; i += 500 )); do
+    screen -S "mini-$id" -p 0 -X stuff "${text:i:500}"
+  done
+  sleep 1
+  screen -S "mini-$id" -p 0 -X stuff $'\r'
+  say "told $id"
+}
 
 # End the agent sessions of finished tasks, then remove worktrees of finished
 # tasks that hold no uncommitted work. A task's screen session stays open after
@@ -717,6 +749,8 @@ mini — run Claude or Codex tasks on the Mac mini
   mini ls [N]              last N tasks (default 15), those that need you first:
                            needs you / idle / working and for how long, or
                            done, stopped, exited, failed
+  mini peek [ID] [LINES]   the last LINES (default 40) lines of a task's screen
+  mini tell ID "message"   type a message into a running task's agent, as a new turn
   mini attach [ID]         watch / steer a task (Ctrl-A then D to detach)
   mini result [ID]         the summary the agent wrote when it finished
   mini log [ID]            the pull / install output before the agent started
@@ -742,6 +776,8 @@ case "$sub" in
   send) cmd_send "$@" ;;
   ls|list) cmd_ls "$@" ;;
   attach) cmd_attach "$@" ;;
+  peek) cmd_peek "$@" ;;
+  tell) cmd_tell "$@" ;;
   result) cmd_result "$@" ;;
   log) cmd_log "$@" ;;
   stop) cmd_stop "$@" ;;

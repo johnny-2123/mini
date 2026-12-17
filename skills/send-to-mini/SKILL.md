@@ -53,6 +53,8 @@ Tell the user the task id and these commands:
 
 - `mini ls` — tasks, those that need you first: needs you, idle or working
   and for how long, then done, stopped or failed
+- `mini peek <id>` — the last 40 lines of its screen, without attaching
+- `mini tell <id> "message"` — type a message into its agent, as a new turn
 - `mini attach <id>` — watch or steer it (Ctrl-A then D to detach)
 - `mini result <id>` — the summary the agent writes when it finishes
 - `mini log <id>` — the pull/install output, if it failed before starting

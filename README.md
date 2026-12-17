@@ -6,6 +6,8 @@ mini's repos and agent config in step with the MacBook.
 ```bash
 mini send "fix the flaky reports test"     # from inside a repo; same agent, model and effort
 mini ls                                    # which tasks need you, sit idle or are working; what's done
+mini peek <id>                             # the last 40 lines of its screen, without attaching
+mini tell <id> "also run the e2e tests"    # type a message into its agent, as a new turn
 mini attach <id>                           # watch or steer (Ctrl-A then D to detach)
 mini result <id>                           # the agent's closing summary
 mini add-repo ~/Developer/some-repo        # put another repo on the mini, env files included
