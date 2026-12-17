@@ -51,7 +51,8 @@ skill first.
 
 Tell the user the task id and these commands:
 
-- `mini ls` — tasks and whether they're running, done or stopped
+- `mini ls` — tasks, those that need you first: needs you, idle or working
+  and for how long, then done, stopped or failed
 - `mini attach <id>` — watch or steer it (Ctrl-A then D to detach)
 - `mini result <id>` — the summary the agent writes when it finishes
 - `mini log <id>` — the pull/install output, if it failed before starting

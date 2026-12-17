@@ -1,0 +1,20 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "timeout": 10, "command": "\"$MINI_BIN\" _activity working >/dev/null 2>&1 || true" }] }
+    ],
+    "PreToolUse": [
+      { "hooks": [{ "type": "command", "timeout": 10, "command": "\"$MINI_BIN\" _activity working >/dev/null 2>&1 || true" }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "timeout": 10, "command": "\"$MINI_BIN\" _activity idle >/dev/null 2>&1 || true" }] }
+    ],
+    "StopFailure": [
+      { "hooks": [{ "type": "command", "timeout": 10, "command": "\"$MINI_BIN\" _activity needs-you >/dev/null 2>&1 || true" }] }
+    ],
+    "Notification": [
+      { "matcher": "permission_prompt|elicitation_dialog|elicitation_url_dialog",
+        "hooks": [{ "type": "command", "timeout": 10, "command": "\"$MINI_BIN\" _activity needs-you >/dev/null 2>&1 || true" }] }
+    ]
+  }
+}

@@ -5,7 +5,7 @@ mini's repos and agent config in step with the MacBook.
 
 ```bash
 mini send "fix the flaky reports test"     # from inside a repo; same agent, model and effort
-mini ls                                    # what's running / done
+mini ls                                    # which tasks need you, sit idle or are working; what's done
 mini attach <id>                           # watch or steer (Ctrl-A then D to detach)
 mini result <id>                           # the agent's closing summary
 mini add-repo ~/Developer/some-repo        # put another repo on the mini, env files included
@@ -37,6 +37,25 @@ link`) links them into `~/.claude/skills` and `~/.codex/skills`.
 - **Config**: `config/home-paths.txt` lists the files under `~` that `mini
   sync-config` mirrors; Claude memory and user MCP servers are merged in too.
   `config/skip-ignored.txt` lists the gitignored files `add-repo` never copies.
+
+## What `mini ls` shows
+
+A running task is **needs you** (it asked a question, wants a permission, or
+its turn ended on an error such as an expired login), **idle** (its turn is
+over: waiting for you or behind a background wait such as a review loop
+polling for checks) or **working**, with how long it has been so. Those come
+first, in that order; finished, stopped and failed tasks follow.
+
+Claude tasks report this themselves: `_run` starts them with `claude
+--settings config/task-settings.json`, whose hooks call `mini _activity` and
+write `~/.mini/tasks/<id>/activity`. Those hooks reach task sessions only, on
+top of your own settings and hooks; they are not in `~/.claude/settings.json`,
+which `sync-config` overwrites. Codex tasks, and Claude tasks started before
+the hooks existed, go by their screen instead: the notifier (next section)
+marks them idle once the screen has not changed for 4 minutes, so they show
+plain "running" on a mini without `~/.mini/notify.env`. It does the same for a
+Claude task that says it is working but whose screen has stood still that
+long, which catches an agent that stopped without saying so.
 
 ## Email when a task ends
 
