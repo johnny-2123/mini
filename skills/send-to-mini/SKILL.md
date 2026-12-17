@@ -58,7 +58,9 @@ Tell the user the task id and these commands:
 - `mini stop <id>` — end it
 
 Claude tasks also show up in the Claude app (Code) as "mini: <title>", so the
-user can follow and reply from their phone.
+user can follow and reply from their phone. Every task, Claude or Codex,
+emails the user when it finishes, fails, or sits idle for an hour (README,
+"Email when a task ends"), so there is no need to offer to watch it.
 
 When two tasks target the same repo, the second runs in its own git worktree
 on a `mini/<id>` branch, so they never overwrite each other. `mini clean`

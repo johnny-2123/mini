@@ -319,6 +319,100 @@ cmd_clean() {
   done
 }
 
+# ---------------------------------------------------------------- email
+# The dev.mini.notify LaunchAgent runs `mini _notify` every two minutes. It
+# emails once when a task writes its summary, when the pull or install fails,
+# and when the agent exits without a summary. It also emails when a running
+# task's screen has not changed for NOTIFY_QUIET_MIN minutes, which means its
+# agent has sat idle that long (a working agent's screen changes every second),
+# once per quiet spell. The runner sends these, not the agent, so they come for
+# Codex tasks too and for an agent that has stalled. The address and the
+# SendGrid key are in ~/.mini/notify.env on the mini and never in this repo;
+# without that file nothing is sent. Tasks that ended before the file existed
+# are never emailed about.
+NOTIFY_ENV="$STATE/notify.env"
+NOTIFY_QUIET_MIN="${MINI_NOTIFY_QUIET_MIN:-60}"
+
+# send_mail SUBJECT BODY_FILE — succeeds only when SendGrid accepts the email.
+send_mail() {
+  local NOTIFY_TO="" NOTIFY_FROM="" SENDGRID_API_KEY="" payload code=""
+  # shellcheck disable=SC1090
+  source "$NOTIFY_ENV"
+  [[ -n "$NOTIFY_TO" && -n "$NOTIFY_FROM" && -n "$SENDGRID_API_KEY" ]] || return 1
+  payload="$(mktemp)"
+  python3 - "$NOTIFY_TO" "$NOTIFY_FROM" "$1" "$2" > "$payload" <<'PY'
+import json, sys
+to, sender, subject, body = sys.argv[1:5]
+print(json.dumps({
+    "personalizations": [{"to": [{"email": to}]}],
+    "from": {"email": sender, "name": "Mac mini"},
+    "subject": subject,
+    "content": [{"type": "text/plain", "value": open(body, errors="replace").read()}],
+}))
+PY
+  # The key goes in a header file, so it never shows in the process list.
+  code="$(curl -sS -m 30 -o /dev/null -w '%{http_code}' https://api.sendgrid.com/v3/mail/send \
+    -H @<(printf 'Authorization: Bearer %s\n' "$SENDGRID_API_KEY") \
+    -H 'Content-Type: application/json' --data-binary @"$payload")" || true
+  rm -f "$payload"
+  [[ "$code" == 202 ]]
+}
+
+cmd__notify() {
+  [[ -f "$NOTIFY_ENV" ]] || return 0
+  [[ -f "$STATE/notify-since" ]] || touch "$STATE/notify-since"
+  local task id state subject ended body running
+  local AGENT MODEL EFFORT REPO BRANCH TITLE
+  running=" $(running_ids | tr '\n' ' ') "
+  body="$(mktemp)"
+  for task in "$STATE"/tasks/*; do
+    [[ -f "$task/meta" && ! -e "$task/notified" ]] || continue
+    id="$(basename "$task")"
+    # shellcheck disable=SC1091
+    source "$task/meta"
+    state="$(cat "$task/state" 2>/dev/null || echo queued)"
+    subject=""
+    if [[ -f "$task/result.md" ]]; then
+      subject="Done: $TITLE"; ended="$task/result.md"; cp "$task/result.md" "$body"
+    elif [[ "$state" == failed || "$state" == exited ]]; then
+      # Give log_exit a minute to copy the agent's last screen into prep.log.
+      [[ -n "$(find "$task/state" -mmin +1)" ]] || continue
+      if [[ "$state" == failed ]]; then subject="Failed before starting: $TITLE"
+      else subject="Ended without a summary: $TITLE"; fi
+      ended="$task/state"; tail -n 60 "$task/prep.log" > "$body"
+    fi
+    if [[ -n "$subject" ]]; then
+      if [[ "$ended" -nt "$STATE/notify-since" ]]; then
+        notify_footer "$id" >> "$body"
+        send_mail "[mini] $subject" "$body" || continue  # try again next run
+      fi
+      touch "$task/notified"
+    elif [[ "$state" == running && "$running" == *" $id "* ]]; then
+      notify_if_quiet "$task" "$id" "$body" || true  # a failed send tries again next run
+    fi
+  done
+  rm -f "$body"
+}
+
+notify_footer() { printf '\n--\nTask %s in %s\nmini attach %s   ·   mini result %s\n' "$1" "$(basename "$REPO")" "$1" "$1"; }
+
+# Each run hashes the task's screen; ~/.mini/tasks/<id>/quiet holds the hash,
+# when the screen last changed, and "sent" once this quiet spell was emailed.
+notify_if_quiet() {
+  local task="$1" id="$2" body="$3" shot="$1/notify-screen.txt"
+  local hash old="" since="" sent="" now minutes
+  screen -S "mini-$id" -p 0 -X hardcopy "$shot" 2>/dev/null || return 0
+  sleep 1  # hardcopy is written asynchronously
+  hash="$(shasum < "$shot" | cut -c1-40)"; now="$(date +%s)"
+  read -r old since sent 2>/dev/null < "$task/quiet" || true
+  if [[ "$hash" != "$old" ]]; then echo "$hash $now" > "$task/quiet"; return 0; fi
+  minutes=$(( (now - since) / 60 ))
+  [[ -z "$sent" ]] && (( minutes >= NOTIFY_QUIET_MIN )) || return 0
+  { echo "Nothing has changed on this task's screen for $minutes minutes and it has written no summary. Its last lines:"
+    echo; { grep -av '^[[:space:]]*$' "$shot" || true; } | tail -n 25; notify_footer "$id"; } > "$body"
+  send_mail "[mini] Quiet for $minutes min: $TITLE" "$body" && echo "$hash $since sent" > "$task/quiet"
+}
+
 # Claude Code's WorktreeCreate hook (registered in ~/.claude/settings.json, so
 # it runs on both machines): a Remote Control session started from claude.ai
 # with `claude rc --spawn=worktree`, or EnterWorktree, gets a worktree in
@@ -519,26 +613,34 @@ cmd_setup() {
   say "setup done — add repos with: mini add-repo <path>"
 }
 
-# LaunchAgent: start queued tasks from the mini's desktop session.
-cmd__install_agent() {
-  local plist="$HOME/Library/LaunchAgents/dev.mini.dispatch.plist"
+# LaunchAgents in the mini's desktop session: one starts queued tasks (so each
+# agent can read the login keychain, which ssh sessions can't), one sends the
+# task emails.
+# launch_agent NAME TRIGGER_XML — runs `mini _NAME`, logs to ~/.mini/NAME.log.
+launch_agent() {
+  local label="dev.mini.$1" plist="$HOME/Library/LaunchAgents/dev.mini.$1.plist"
   cat > "$plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>Label</key><string>dev.mini.dispatch</string>
+  <key>Label</key><string>$label</string>
   <key>ProgramArguments</key><array>
-    <string>/bin/zsh</string><string>-lc</string><string>$MINI_DIR/bin/mini _dispatch</string>
+    <string>/bin/zsh</string><string>-lc</string><string>$MINI_DIR/bin/mini _$1</string>
   </array>
-  <key>QueueDirectories</key><array><string>$STATE/queue</string></array>
+  $2
   <key>AbandonProcessGroup</key><true/>
-  <key>StandardOutPath</key><string>$STATE/dispatch.log</string>
-  <key>StandardErrorPath</key><string>$STATE/dispatch.log</string>
+  <key>StandardOutPath</key><string>$STATE/$1.log</string>
+  <key>StandardErrorPath</key><string>$STATE/$1.log</string>
 </dict></plist>
 EOF
-  launchctl bootout "gui/$(id -u)/dev.mini.dispatch" 2>/dev/null || true
+  launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
   launchctl bootstrap "gui/$(id -u)" "$plist"
-  say "dispatcher installed on the mini"
+}
+
+cmd__install_agent() {
+  launch_agent dispatch "<key>QueueDirectories</key><array><string>$STATE/queue</string></array>"
+  launch_agent notify "<key>StartInterval</key><integer>120</integer>"
+  say "dispatcher and task emails installed on the mini"
 }
 
 usage() {
@@ -583,6 +685,7 @@ case "$sub" in
   link) link "$MINI_DIR/bin/mini" /opt/homebrew/bin/mini; link_skills; say "mini and its skills are linked on this machine" ;;
   setup) cmd_setup "$@" ;;
   _dispatch) cmd__dispatch ;;
+  _notify) cmd__notify ;;
   _run) cmd__run "$@" ;;
   _install) install_deps "$@" ;;
   _worktree-create) cmd__worktree_create ;;

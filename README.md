@@ -38,6 +38,29 @@ link`) links them into `~/.claude/skills` and `~/.codex/skills`.
   sync-config` mirrors; Claude memory and user MCP servers are merged in too.
   `config/skip-ignored.txt` lists the gitignored files `add-repo` never copies.
 
+## Email when a task ends
+
+The LaunchAgent `dev.mini.notify` runs `mini _notify` every two minutes and
+emails once per event:
+
+- **Done**: the task wrote its summary. The email is the summary.
+- **Failed before starting**: the pull or install failed. The email is the end
+  of `prep.log`.
+- **Ended without a summary**: the agent exited. The email is its last screen.
+- **Quiet for 60 min**: nothing on the task's screen has changed for an hour
+  and there is no summary. An agent that is working changes its screen every
+  second, so this means it has sat idle, for example behind a wait that never
+  ends. One email per quiet spell; set `MINI_NOTIFY_QUIET_MIN` to change the
+  hour. A review loop that is waiting for a PR still being built will also
+  send this.
+
+The runner sends these, not the agent, so Codex tasks and stalled agents get
+them too. Settings live on the mini in `~/.mini/notify.env` (mode 600, never
+in this repo): `NOTIFY_TO`, `NOTIFY_FROM` (a SendGrid verified sender) and
+`SENDGRID_API_KEY`. Without that file nothing is sent. Tasks that ended before
+the file existed are never emailed about. A failed send is tried again on the
+next run; its output is in `~/.mini/notify.log`.
+
 ## Starting sessions from claude.ai
 
 Besides `mini send`, the mini can host sessions you start from the Claude app
