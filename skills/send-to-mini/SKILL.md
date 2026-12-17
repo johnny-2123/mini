@@ -66,6 +66,6 @@ emails the user when it finishes, fails, or sits idle for an hour (README,
 "Email when a task ends"), so there is no need to offer to watch it.
 
 When two tasks target the same repo, the second runs in its own git worktree
-on a `mini/<id>` branch, so they never overwrite each other. `mini clean`
-ends the sessions of finished tasks and removes their worktrees when they hold
-no uncommitted work.
+on a `mini/<id>` branch, so they never overwrite each other. A finished task's
+session ends on its own two hours after its summary; `mini clean` ends them
+at once and removes their worktrees when they hold no uncommitted work.

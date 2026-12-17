@@ -376,18 +376,31 @@ cmd_tell() {
   say "told $id"
 }
 
-# End the agent sessions of finished tasks, then remove worktrees of finished
-# tasks that hold no uncommitted work. A task's screen session stays open after
-# the agent writes its summary so `mini attach` can still steer it, which is
-# why it is only ended here: once there is a result.md the session has done its
-# job, and each one left open keeps an idle agent process alive for weeks.
+# A task's screen session stays open after the agent writes its summary, so
+# `mini attach` or `mini tell` can still steer it. Each one left open keeps an
+# agent process alive and makes the next task in its repo use a worktree.
+# end_finished_sessions [MIN] ends the sessions of tasks with a result.md:
+# all of them, or (from the notifier) those whose summary and reported
+# activity are both MIN minutes old and whose agent isn't working.
+end_finished_sessions() {
+  local id t
+  for id in $(running_ids); do
+    t="$STATE/tasks/$id"
+    [[ -f "$t/result.md" ]] || continue
+    if [[ -n "${1:-}" ]]; then
+      [[ -z "$(find "$t/result.md" "$t/activity" -mmin -"$1" 2>/dev/null)" ]] || continue
+      [[ "$(cut -d' ' -f1 "$t/activity" 2>/dev/null)" != working ]] || continue
+    fi
+    if screen -S "mini-$id" -X quit; then say "ended session $id (finished)"; fi
+  done
+}
+
+# End the sessions of finished tasks, then remove worktrees of finished tasks
+# that hold no uncommitted work.
 cmd_clean() {
   if ! is_host; then cmd_push_self; mini_there clean; return; fi
   local wt id running
-  for id in $(running_ids); do
-    [[ -f "$STATE/tasks/$id/result.md" ]] || continue
-    screen -S "mini-$id" -X quit && say "ended session $id (finished)"
-  done
+  end_finished_sessions
   running=" $(running_ids | tr '\n' ' ') "
   for wt in "$STATE"/worktrees/*; do
     [[ -d "$wt" ]] || continue
@@ -410,10 +423,13 @@ cmd_clean() {
 # SendGrid key are in ~/.mini/notify.env on the mini and never in this repo;
 # without that file nothing is sent. Tasks that ended before the file existed
 # are never emailed about. The same run keeps each running task's activity
-# up to date from its screen (see screen_activity).
+# up to date from its screen (see screen_activity) and, with or without that
+# file, ends the session of a task that finished FINISHED_SESSION_MIN minutes
+# ago.
 NOTIFY_ENV="$STATE/notify.env"
 NOTIFY_QUIET_MIN="${MINI_NOTIFY_QUIET_MIN:-60}"
 SCREEN_IDLE_MIN=4
+FINISHED_SESSION_MIN=120
 
 # send_mail SUBJECT BODY_FILE — succeeds only when SendGrid accepts the email.
 send_mail() {
@@ -441,6 +457,7 @@ PY
 }
 
 cmd__notify() {
+  end_finished_sessions "$FINISHED_SESSION_MIN"
   [[ -f "$NOTIFY_ENV" ]] || return 0
   [[ -f "$STATE/notify-since" ]] || touch "$STATE/notify-since"
   local task id state subject ended body running
@@ -755,7 +772,9 @@ mini — run Claude or Codex tasks on the Mac mini
   mini result [ID]         the summary the agent wrote when it finished
   mini log [ID]            the pull / install output before the agent started
   mini stop ID             end a task
-  mini clean               end finished tasks' sessions; remove their and Remote Control worktrees with no uncommitted work
+  mini clean               end finished tasks' sessions now (they end on their own 2 hours
+                           after the summary); remove their and Remote Control worktrees
+                           with no uncommitted work
 
   mini add-repo [PATH|--all] [--env-only]
                            recreate a repo (or every listed repo) on the mini

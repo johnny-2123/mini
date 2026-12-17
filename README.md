@@ -82,6 +82,12 @@ in this repo): `NOTIFY_TO`, `NOTIFY_FROM` (a SendGrid verified sender) and
 the file existed are never emailed about. A failed send is tried again on the
 next run; its output is in `~/.mini/notify.log`.
 
+The same run ends the `screen` session of a finished task two hours after it
+wrote its summary, which leaves time to steer it with `mini tell` or `mini
+attach` first; that needs no `notify.env`. A Claude task that is working
+again, or whose last turn was less than two hours ago, keeps its session. Its
+worktree stays until `mini clean`, which also ends finished sessions at once.
+
 ## Starting sessions from claude.ai
 
 Besides `mini send`, the mini can host sessions you start from the Claude app
@@ -94,10 +100,9 @@ Claude Code creates those worktrees through `mini _worktree-create`, the
 carries to the mini). It puts the worktree in `~/.mini/worktrees/`, copies the
 repo's ignored files (env files, local settings) the same way `add-repo` does,
 installs dependencies, and prints the path. `mini clean` removes those worktrees
-too once they hold no uncommitted work, after ending the sessions of tasks that
-have written their summary (a finished task's session stays open until then, so
-`mini attach` can still steer it). Sessions in a repo's main checkout
-(`--spawn=same-dir`) don't need any of this.
+too once they hold no uncommitted work, along with the worktrees of finished
+tasks. Sessions in a repo's main checkout (`--spawn=same-dir`) don't need any
+of this.
 
 ## Mac mini requirements
 
@@ -155,6 +160,8 @@ keychain is never needed, and `gh auth setup-git` is the git credential helper.
   passed as `astra` instead of `gpt-6-astra`.
 - **A task that is queued but never starts**: on the mini,
   `launchctl print gui/$(id -u)/dev.mini.dispatch` and `~/.mini/dispatch.log`.
-- **Every task lands in `~/.mini/worktrees/<id>`** even when the main checkout
-  is idle: a finished task's `screen` session is still alive (the agent's UI
-  stays up), so `_run` counts the checkout as in use. `mini stop <old id>`.
+- **A task lands in `~/.mini/worktrees/<id>`** even though the main checkout
+  is idle: another task's `screen` session in that checkout is still alive, so
+  `_run` counts it as in use. A finished task's session ends on its own two
+  hours after its summary (see "Email when a task ends"); to free the checkout
+  sooner, `mini clean` or `mini stop <id>`.
