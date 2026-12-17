@@ -1,6 +1,6 @@
 ---
 name: send-to-mini
-description: Send a coding task to the Mac mini so it runs there instead of on this MacBook, in the same agent (Claude or Codex) with the same model, at medium effort unless told otherwise. Use when the user says "send this to the mini", "have the mini do X", "run this on the Mac mini", "offload this", or asks to check on, watch or stop a task running on the mini.
+description: Send a coding task to the Mac mini so it runs there instead of on this MacBook, in the same agent (Claude or Codex) with the same model, at medium effort unless told otherwise. Use when the user says "send this to the mini", "have the mini do X", "run this on the Mac mini", "offload this", asks for a task that starts when another one ends (for example a review after a build), or asks to check on, watch or stop a task running on the mini.
 ---
 
 # Send a task to the Mac mini
@@ -23,7 +23,7 @@ user said about branches, PRs or testing. Don't paste this conversation.
 Run this from the repo the task is for, or pass `--repo PATH`:
 
 ```bash
-mini send --agent <claude|codex> --model <your model> [--effort <effort>] [--title "short name"] - <<'TASK'
+mini send --agent <claude|codex> --model <your model> [--effort <effort>] [--title "short name"] [--after <id>] - <<'TASK'
 <the brief>
 TASK
 ```
@@ -41,24 +41,38 @@ TASK
   interactive session's effort, which is often xhigh.
 - The mini follows the branch this checkout is on when origin has it,
   otherwise the mini's current branch. Use `--branch` to choose another.
+- `--after <id>`: start this task only once task `<id>` (one the mini has,
+  from any repo, Claude or Codex) has written its summary. Until then
+  `mini ls` shows it as waiting. If that task ends without a summary, this
+  one is marked blocked, never starts, and the user gets one email. Its
+  prompt tells the agent where the other task's summary is.
 - Codex: the command uses the network (ssh), so run it with escalated
   permissions rather than inside the sandbox.
 
 If it says the repo isn't on the mini yet, offer to run the `mini-add-repo`
 skill first.
 
+### A review after a build
+
+When the user wants a build reviewed and sends both at once ("build SAL-1234
+and run a review loop on its PR"), send both now: the build first, then the
+review task with `--after <build id>`, taking the id from the build's
+`sent to the mini as <id>` line. Don't wait for the build to finish before
+sending the review. The `mini-review-on-push` skill writes the review's brief.
+
 ## 3. Tell the user
 
 Tell the user the task id and these commands:
 
 - `mini ls` — tasks, those that need you first: needs you, idle or working
-  and for how long, then done, stopped or failed
+  and for how long, then done, stopped or failed, and waiting or blocked
+  for a task sent with `--after`
 - `mini peek <id>` — the last 40 lines of its screen, without attaching
 - `mini tell <id> "message"` — type a message into its agent, as a new turn
 - `mini attach <id>` — watch or steer it (Ctrl-A then D to detach)
 - `mini result <id>` — the summary the agent writes when it finishes
 - `mini log <id>` — the pull/install output, if it failed before starting
-- `mini stop <id>` — end it
+- `mini stop <id>` — end it, or take a waiting one off the queue
 
 Claude tasks also show up in the Claude app (Code) as "mini: <title>", so the
 user can follow and reply from their phone. Every task, Claude or Codex,

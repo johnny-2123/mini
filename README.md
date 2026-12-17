@@ -5,6 +5,7 @@ mini's repos and agent config in step with the MacBook.
 
 ```bash
 mini send "fix the flaky reports test"     # from inside a repo; same agent, model and effort
+mini send --after <id> "review its PR"     # start only once task <id> has written its summary
 mini ls                                    # which tasks need you, sit idle or are working; what's done
 mini peek <id>                             # the last 40 lines of its screen, without attaching
 mini tell <id> "also run the e2e tests"    # type a message into its agent, as a new turn
@@ -31,6 +32,17 @@ link`) links them into `~/.claude/skills` and `~/.codex/skills`.
   each queued task in a `screen` session named `mini-<id>`. launchd runs it in
   the mini's desktop login session, because agents started from ssh can't read
   the login keychain Claude signs in with.
+- **Tasks that wait for another task**: `send --after <id>` (one task, in any
+  repo, Claude or Codex, that the mini already has) puts `AFTER=<id>` in the
+  new task's `meta`. The dispatcher takes it out of the queue as **waiting**
+  until task `<id>` has written its summary, then starts it as usual; its
+  prompt says where that summary is. The notifier's two-minute run (below)
+  queues a waiting task again once the other has ended, so it starts within
+  two minutes of that summary. If the other task ends without one (it exited,
+  failed, was stopped or was itself blocked), the waiting task is marked
+  **blocked**, never starts, and sends one email. `mini stop <id>` takes a
+  waiting task off the queue. This is how a review task starts when its build
+  ends, instead of polling GitHub (`mini-review-on-push`).
 - **Each task** fetches origin and fast-forwards the repo to the branch the
   MacBook was on, or runs in a fresh worktree on branch `mini/<id>` when another
   task is using the checkout or it has local changes. It installs dependencies,
@@ -46,7 +58,9 @@ A running task is **needs you** (it asked a question, wants a permission, or
 its turn ended on an error such as an expired login), **idle** (its turn is
 over: waiting for you or behind a background wait such as a review loop
 polling for checks) or **working**, with how long it has been so. Those come
-first, in that order; finished, stopped and failed tasks follow.
+first, in that order; finished, stopped and failed tasks follow, and so do
+tasks sent with `--after`, as **waiting** or **blocked** with the task they
+wait for in the FOR column.
 
 Claude tasks report this themselves: `_run` starts them with `claude
 --settings config/task-settings.json`, whose hooks call `mini _activity` and
@@ -68,19 +82,22 @@ emails once per event:
 - **Failed before starting**: the pull or install failed. The email is the end
   of `prep.log`.
 - **Ended without a summary**: the agent exited. The email is its last screen.
+- **Did not start**: a task sent with `--after` is blocked, because the task
+  it waited for ended without a summary.
 - **Quiet for 60 min**: nothing on the task's screen has changed for an hour
   and there is no summary. An agent that is working changes its screen every
   second, so this means it has sat idle, for example behind a wait that never
   ends. One email per quiet spell; set `MINI_NOTIFY_QUIET_MIN` to change the
-  hour. A review loop that is waiting for a PR still being built will also
-  send this.
+  hour. A review loop that waits on GitHub for a PR still being built
+  elsewhere will also send this; one sent with `--after` doesn't wait that way.
 
 The runner sends these, not the agent, so Codex tasks and stalled agents get
 them too. Settings live on the mini in `~/.mini/notify.env` (mode 600, never
 in this repo): `NOTIFY_TO`, `NOTIFY_FROM` (a SendGrid verified sender) and
 `SENDGRID_API_KEY`. Without that file nothing is sent. Tasks that ended before
 the file existed are never emailed about. A failed send is tried again on the
-next run; its output is in `~/.mini/notify.log`.
+next run; its output, and a line for each email sent, is in
+`~/.mini/notify.log`.
 
 The same run ends the `screen` session of a finished task two hours after it
 wrote its summary, which leaves time to steer it with `mini tell` or `mini
@@ -160,6 +177,8 @@ keychain is never needed, and `gh auth setup-git` is the git credential helper.
   passed as `astra` instead of `gpt-6-astra`.
 - **A task that is queued but never starts**: on the mini,
   `launchctl print gui/$(id -u)/dev.mini.dispatch` and `~/.mini/dispatch.log`.
+  A task sent with `--after` shows as waiting in `mini ls` until the other
+  task writes its summary; `dispatch.log` has a line each time it is held back.
 - **A task lands in `~/.mini/worktrees/<id>`** even though the main checkout
   is idle: another task's `screen` session in that checkout is still alive, so
   `_run` counts it as in use. A finished task's session ends on its own two

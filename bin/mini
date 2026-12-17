@@ -79,7 +79,7 @@ detect_agent() {
 
 # ---------------------------------------------------------------- send
 cmd_send() {
-  local agent="" model="" effort="" repo="" branch="" title="" prompt=""
+  local agent="" model="" effort="" repo="" branch="" title="" after="" prompt=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --agent) agent="$2"; shift 2 ;;
@@ -88,6 +88,7 @@ cmd_send() {
       --repo) repo="$2"; shift 2 ;;
       --branch) branch="$2"; shift 2 ;;
       --title) title="$2"; shift 2 ;;
+      --after) after="$2"; shift 2 ;;
       -) prompt="$(cat)"; shift ;;
       --) shift; prompt="$*"; break ;;
       -*) die "unknown option $1" ;;
@@ -112,13 +113,16 @@ cmd_send() {
   id="$(date +%m%d-%H%M%S)-${slug:-task}"
 
   on_mini "test -d $(q "$repo")/.git" || die "$repo isn't on the mini yet — run: mini add-repo $repo"
+  if [[ -n "$after" ]]; then
+    on_mini "test -f \$HOME/.mini/tasks/$(q "$after")/meta" || die "--after: the mini has no task $after (mini ls lists them)"
+  fi
   is_host || cmd_push_self
 
   local dir; dir="$(mktemp -d)"
   printf '%s\n' "$prompt" > "$dir/prompt.md"
   {
     printf 'AGENT=%q\nMODEL=%q\nEFFORT=%q\nREPO=%q\n' "$agent" "$model" "$effort" "$repo"
-    printf 'BRANCH=%q\nTITLE=%q\n' "$branch" "$title"
+    printf 'BRANCH=%q\nTITLE=%q\nAFTER=%q\n' "$branch" "$title" "$after"
   } > "$dir/meta"
   if is_host; then mkdir -p "$STATE/tasks/$id"; cp "$dir"/* "$STATE/tasks/$id/"
   else to_mini "$dir/" "$MINI_HOST:.mini/tasks/$id/"; fi
@@ -127,6 +131,7 @@ cmd_send() {
 
   say "sent to the mini as $id"
   echo "  $agent · model ${model:-default} · effort ${effort:-default} · $(basename "$repo")${branch:+ @ $branch}"
+  if [[ -n "$after" ]]; then echo "  waits for $after to write its summary, then starts"; fi
   echo "  watch: mini attach $id   ·   status: mini ls   ·   summary: mini result $id"
   if [[ "$agent" == claude ]]; then echo "  also in the Claude app under Code as \"mini: $title\""; fi
 }
@@ -136,13 +141,20 @@ cmd_push_self() { to_mini --delete --exclude .DS_Store "$MINI_DIR/" "$MINI_HOST:
 
 # ---------------------------------------------------------------- tasks on the mini
 # launchd runs this from the mini's desktop session whenever ~/.mini/queue has
-# files, so each agent can read the login keychain (ssh sessions can't).
+# files, so each agent can read the login keychain (ssh sessions can't). A
+# task sent with --after that can't start yet leaves the queue marked waiting
+# or blocked (see after_state): launchd reruns this every few seconds while a
+# file stays in the queue. requeue_waiting puts a waiting one back.
 cmd__dispatch() {
-  local f id
+  local f id st
   for f in "$STATE"/queue/*; do
     [[ -e "$f" ]] || continue
     id="$(basename "$f")"; rm -f "$f"
     [[ -f "$STATE/tasks/$id/meta" ]] || continue
+    st="$(after_state "$id")"
+    if [[ "$st" != ready ]]; then
+      echo "$st" > "$STATE/tasks/$id/state"; say "$id $st (after $(task_meta "$id" AFTER))"; continue
+    fi
     echo preparing > "$STATE/tasks/$id/state"
     screen -c "$MINI_DIR/config/screenrc" -dmS "mini-$id" \
       /bin/zsh -lc "$(q "$MINI_DIR/bin/mini" _run "$id")"
@@ -152,6 +164,46 @@ cmd__dispatch() {
 # screen -ls exits 1 whenever sessions exist.
 running_ids() { { screen -ls 2>/dev/null || true; } | sed -nE 's/^[[:space:]]*[0-9]+\.mini-([^[:space:]]+).*/\1/p'; }
 has_session() { [[ " $(running_ids | tr '\n' ' ') " == *" $1 "* ]]; }
+# task_meta ID KEY — one value from a task's meta, read in a subshell so the
+# caller's own AGENT, TITLE and the rest are left alone.
+task_meta() { ( source "$STATE/tasks/$1/meta" 2>/dev/null && printf '%s' "${!2:-}" ) || true; }
+task_title() { local t; t="$(task_meta "$1" TITLE)"; printf '%s' "${t:-$1}"; }
+
+# Where a task has got to, before activity: done once it has a summary,
+# stopped if its session is gone while it was preparing or running, else its
+# state file: preparing, running, exited, failed, waiting, blocked, stopped,
+# or queued while it has none.
+task_state() {
+  local st
+  st="$(cat "$STATE/tasks/$1/state" 2>/dev/null || echo queued)"
+  if [[ "$st" == running || "$st" == preparing ]] && ! has_session "$1"; then st=stopped; fi
+  if [[ -f "$STATE/tasks/$1/result.md" ]]; then st="done"; fi
+  echo "$st"
+}
+
+# A task sent with `mini send --after ID` starts only once task ID has written
+# its summary. after_state says: ready (no --after, or that summary is there),
+# blocked (that task ended without one: exited, failed, stopped, or blocked
+# itself), or waiting.
+after_state() {
+  local after; after="$(task_meta "$1" AFTER)"
+  [[ -n "$after" ]] || { echo ready; return; }
+  case "$(task_state "$after")" in
+    done) echo ready ;;
+    exited|failed|stopped|blocked) echo blocked ;;
+    *) echo waiting ;;
+  esac
+}
+
+# From the notifier's two-minute run: queue each waiting task again once the
+# task it waits for has ended, so the dispatcher starts it or marks it blocked.
+requeue_waiting() {
+  local f id
+  for f in $({ grep -lx waiting "$STATE"/tasks/*/state 2>/dev/null || true; }); do
+    id="$(basename "$(dirname "$f")")"
+    [[ "$(after_state "$id")" == waiting ]] || touch "$STATE/queue/$id"
+  done
+}
 
 # What a running task's agent is doing: ~/.mini/tasks/<id>/activity holds
 # "<working|idle|needs-you> <epoch it started> [screen]". Claude tasks report
@@ -171,7 +223,7 @@ cmd__activity() {
 }
 
 cmd__run() {
-  local id="$1" task="$STATE/tasks/$1" AGENT MODEL EFFORT REPO BRANCH TITLE
+  local id="$1" task="$STATE/tasks/$1" AGENT MODEL EFFORT REPO BRANCH TITLE AFTER=""
   # shellcheck disable=SC1091
   source "$task/meta"
   fail() { echo "failed: $*" | tee -a "$task/prep.log"; echo failed > "$task/state"; sleep 600; exit 1; }
@@ -203,7 +255,7 @@ cmd__run() {
 
   local prompt
   prompt="$(cat <<EOF
-[Sent from the MacBook with \`mini send\`. You're running on the Mac mini in $workdir, branch $(git -C "$workdir" branch --show-current), freshly updated from origin. Nobody is watching live: don't stop to ask questions — make the reasonable call and note it. Follow this repo's own rules for branches, commits, pushes and PRs. When you're done, write a short summary to $task/result.md: what changed, the branch / commits / PR, and anything left for me to check.]
+[Sent from the MacBook with \`mini send\`. You're running on the Mac mini in $workdir, branch $(git -C "$workdir" branch --show-current), freshly updated from origin.${AFTER:+ It started once task $AFTER had finished, and its summary is in $STATE/tasks/$AFTER/result.md.} Nobody is watching live: don't stop to ask questions — make the reasonable call and note it. Follow this repo's own rules for branches, commits, pushes and PRs. When you're done, write a short summary to $task/result.md: what changed, the branch / commits / PR, and anything left for me to check.]
 
 $(cat "$task/prompt.md")
 EOF
@@ -272,16 +324,14 @@ cmd_ls() {
     return
   fi
   [[ -t 1 ]] && color=1
-  local running meta id state started act at now months=(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
-  running=" $(running_ids | tr '\n' ' ') "; now="$(date +%s)"
+  local meta id state started act at on now months=(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
+  now="$(date +%s)"
   local -a S F K T N A M E R I
   for meta in $(ls -1dt "$STATE"/tasks/*/meta 2>/dev/null | head -"${1:-15}"); do
     id="$(basename "$(dirname "$meta")")"
-    local AGENT="" MODEL="" EFFORT="" REPO="" TITLE=""
+    local AGENT="" MODEL="" EFFORT="" REPO="" TITLE="" AFTER=""
     source "$meta"
-    state="$(cat "$STATE/tasks/$id/state" 2>/dev/null || echo queued)"
-    if [[ "$running" != *" $id "* && ( "$state" == running || "$state" == preparing ) ]]; then state=stopped; fi
-    if [[ -f "$STATE/tasks/$id/result.md" ]]; then state="done"; fi
+    state="$(task_state "$id")"
     act="" at=""
     if [[ "$state" == running ]]; then read -r act at _ 2>/dev/null < "$STATE/tasks/$id/activity" || true; fi
     [[ "$at" =~ ^[0-9]+$ ]] || act=""
@@ -291,7 +341,11 @@ cmd_ls() {
       working) S+=(working); K+=(2) ;;
       *) S+=("$state"); K+=(3); at="" ;;
     esac
-    F+=("${at:+$(duration $((now - at)))}")
+    # FOR: how long a running task has been so, or what a waiting or blocked
+    # one (mini send --after) waits for.
+    on=""
+    if [[ "$state" == waiting || "$state" == blocked ]]; then on="on $(task_title "$AFTER")"; fi
+    F+=("${on:-${at:+$(duration $((now - at)))}}")
     # The id starts with MMDD-HHMMSS.
     started="${months[$((10#${id:0:2} - 1))]} $((10#${id:2:2})) ${id:5:2}:${id:7:2}"
     T+=("$started"); N+=("$TITLE"); A+=("$AGENT")
@@ -330,8 +384,8 @@ cmd_ls() {
       [[ "${K[i]}" == "$rank" ]] || continue
       case "${S[i]}" in
         working|running|preparing) dot="$green" ;;
-        idle|stopped|queued) dot="$yellow" ;;
-        "needs you"|exited) dot="$red" ;;
+        idle|stopped|queued|waiting) dot="$yellow" ;;
+        "needs you"|exited|blocked) dot="$red" ;;
         *) dot="$dim" ;;
       esac
       row "$dot" "$i"
@@ -343,7 +397,21 @@ latest_id() { on_mini 'ls -1t $HOME/.mini/tasks | head -1'; }
 cmd_attach() { local id="${1:-$(latest_id)}"; echo "(detach with Ctrl-A then D)"; on_mini_tty "screen -r mini-$(q "$id")"; }
 cmd_log() { local id="${1:-$(latest_id)}"; on_mini "cat \$HOME/.mini/tasks/$(q "$id")/prep.log"; }
 cmd_result() { local id="${1:-$(latest_id)}"; on_mini "cat \$HOME/.mini/tasks/$(q "$id")/result.md 2>/dev/null || echo 'no summary yet — mini attach $id'"; }
-cmd_stop() { [[ -n "${1:-}" ]] || die "mini stop <id>"; on_mini "screen -S mini-$(q "$1") -X quit"; say "stopped $1"; }
+# A running task is ended with its session. One that hasn't started (queued,
+# or waiting for another task) leaves the queue and is marked stopped.
+cmd_stop() {
+  [[ -n "${1:-}" ]] || die "mini stop <id>"
+  if ! is_host; then mini_there stop "$1"; return; fi
+  [[ -f "$STATE/tasks/$1/meta" ]] || die "no task $1"
+  if has_session "$1"; then screen -S "mini-$1" -X quit
+  else
+    case "$(task_state "$1")" in
+      queued|waiting|blocked) rm -f "$STATE/queue/$1"; echo stopped > "$STATE/tasks/$1/state" ;;
+      *) die "task $1 isn't running" ;;
+    esac
+  fi
+  say "stopped $1"
+}
 
 # The last LINES non-blank lines of a task's screen, without attaching.
 cmd_peek() {
@@ -425,7 +493,9 @@ cmd_clean() {
 # are never emailed about. The same run keeps each running task's activity
 # up to date from its screen (see screen_activity) and, with or without that
 # file, ends the session of a task that finished FINISHED_SESSION_MIN minutes
-# ago.
+# ago and queues again a task waiting for one that has ended (requeue_waiting).
+# A task that will not start because the one it waited for ended without a
+# summary gets one email too.
 NOTIFY_ENV="$STATE/notify.env"
 NOTIFY_QUIET_MIN="${MINI_NOTIFY_QUIET_MIN:-60}"
 SCREEN_IDLE_MIN=4
@@ -458,21 +528,28 @@ PY
 
 cmd__notify() {
   end_finished_sessions "$FINISHED_SESSION_MIN"
+  requeue_waiting
   [[ -f "$NOTIFY_ENV" ]] || return 0
   [[ -f "$STATE/notify-since" ]] || touch "$STATE/notify-since"
   local task id state subject ended body running
-  local AGENT MODEL EFFORT REPO BRANCH TITLE
+  local AGENT MODEL EFFORT REPO BRANCH TITLE AFTER
   running=" $(running_ids | tr '\n' ' ') "
   body="$(mktemp)"
   for task in "$STATE"/tasks/*; do
     [[ -f "$task/meta" && ! -e "$task/notified" ]] || continue
     id="$(basename "$task")"
+    AFTER=""
     # shellcheck disable=SC1091
     source "$task/meta"
     state="$(cat "$task/state" 2>/dev/null || echo queued)"
     subject=""
     if [[ -f "$task/result.md" ]]; then
       subject="Done: $TITLE"; ended="$task/result.md"; cp "$task/result.md" "$body"
+    elif [[ "$state" == blocked ]]; then
+      subject="$TITLE did not start: $(task_title "$AFTER") ended without a summary"
+      ended="$task/state"
+      printf 'This task was to start once task %s wrote its summary. That task ended without one, so this one was not started and will not start on its own. Send it again when you want it to run.\n\nWhy %s ended: mini log %s\n' \
+        "$AFTER" "$AFTER" "$AFTER" > "$body"
     elif [[ "$state" == failed || "$state" == exited ]]; then
       # Give log_exit a minute to copy the agent's last screen into prep.log.
       [[ -n "$(find "$task/state" -mmin +1)" ]] || continue
@@ -484,6 +561,7 @@ cmd__notify() {
       if [[ "$ended" -nt "$STATE/notify-since" ]]; then
         notify_footer "$id" >> "$body"
         send_mail "[mini] $subject" "$body" || continue  # try again next run
+        say "emailed $id: $subject"
       fi
       touch "$task/notified"
     elif [[ "$state" == running && "$running" == *" $id "* ]]; then
@@ -762,16 +840,19 @@ usage() {
 mini — run Claude or Codex tasks on the Mac mini
 
   mini send [--agent claude|codex] [--model M] [--effort E] [--repo PATH]
-            [--branch B] [--title T] "task"      send a task ("-" reads stdin)
+            [--branch B] [--title T] [--after ID] "task"
+                           send a task ("-" reads stdin); --after: start it
+                           only once task ID has written its summary
   mini ls [N]              last N tasks (default 15), those that need you first:
                            needs you / idle / working and for how long, or
-                           done, stopped, exited, failed
+                           done, stopped, exited, failed; waiting / blocked
+                           and on which task, for one sent with --after
   mini peek [ID] [LINES]   the last LINES (default 40) lines of a task's screen
   mini tell ID "message"   type a message into a running task's agent, as a new turn
   mini attach [ID]         watch / steer a task (Ctrl-A then D to detach)
   mini result [ID]         the summary the agent wrote when it finished
   mini log [ID]            the pull / install output before the agent started
-  mini stop ID             end a task
+  mini stop ID             end a task, or take a queued or waiting one off the queue
   mini clean               end finished tasks' sessions now (they end on their own 2 hours
                            after the summary); remove their and Remote Control worktrees
                            with no uncommitted work
